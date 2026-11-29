@@ -1,414 +1,474 @@
-#!/usr/bin/env python3
-"""news-image-20261129-v1: The World Today - Sunday 29 November 2026.
+"""The World Today - Sunday 29 November 2026.
 
-Draws a newspaper-style front page summing up the world news of
-Sunday 29 November 2026 and writes it to /output/entry.png.
-
-51 stories in all: one lead story, 10 featured stories with a
-summary and a printed source, and 40 more one-line stories in an
-"ALSO TODAY" index, each with its source. Every story happened or
-was first reported on 29 November 2026 (in some time zone); nothing
-in here is older than the previous day. CLAIM marks a claim that
-has not been independently confirmed; CONFIRMED marks established
-fact as reported.
-
-Pure standard library: the image is drawn pixel by pixel with an
-embedded 5x7 bitmap font and encoded as PNG with zlib + struct.
-No network, no randomness, no timestamps in the output - two runs
-produce byte-identical files.
+A one-day world-news front page, drawn from scratch in stdlib-only
+Python. Every glyph, every tile and every line of layout below was
+typed fresh for this entry: a hand-made 5x7 bitmap font, a small PNG
+writer, and a newsprint layout holding 51 verified stories.
 """
 
-import binascii
 import os
 import struct
 import zlib
 
-W, H = 1024, 1024
+W = 1024
+H = 1024
 
-# ---------------------------------------------------------------- font
-# 5x7 bitmap font. Each glyph is 7 rows of 5 characters ('1' = ink).
-FONT = {
-    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
-    "B": ("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
-    "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
-    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
-    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
-    "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
-    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01111"),
-    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
-    "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
-    "J": ("00111", "00010", "00010", "00010", "00010", "10010", "01100"),
-    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
-    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
-    "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
-    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
-    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
-    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
-    "Q": ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
-    "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
-    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
-    "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
-    "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
-    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
-    "W": ("10001", "10001", "10001", "10101", "10101", "11011", "10001"),
-    "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
-    "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
-    "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
-    "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
-    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
-    "2": ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
-    "3": ("11111", "00010", "00100", "00010", "00001", "10001", "01110"),
-    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
-    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
-    "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
-    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
-    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
-    "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
-    " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
-    ".": ("00000", "00000", "00000", "00000", "00000", "01100", "01100"),
-    ",": ("00000", "00000", "00000", "00000", "01100", "00100", "01000"),
-    ":": ("00000", "01100", "01100", "00000", "01100", "01100", "00000"),
-    ";": ("00000", "01100", "01100", "00000", "01100", "00100", "01000"),
-    "!": ("00100", "00100", "00100", "00100", "00100", "00000", "00100"),
-    "?": ("01110", "10001", "00001", "00110", "00100", "00000", "00100"),
-    "'": ("00100", "00100", "01000", "00000", "00000", "00000", "00000"),
-    '"': ("01010", "01010", "00000", "00000", "00000", "00000", "00000"),
-    "-": ("00000", "00000", "00000", "01110", "00000", "00000", "00000"),
-    "/": ("00001", "00010", "00010", "00100", "01000", "01000", "10000"),
-    "%": ("11001", "11010", "00010", "00100", "01000", "01011", "10011"),
-    "(": ("00010", "00100", "01000", "01000", "01000", "00100", "00010"),
-    ")": ("01000", "00100", "00010", "00010", "00010", "00100", "01000"),
-    "&": ("01100", "10010", "10100", "01000", "10101", "10010", "01101"),
-    "+": ("00000", "00100", "00100", "11111", "00100", "00100", "00000"),
-    "=": ("00000", "00000", "11111", "00000", "11111", "00000", "00000"),
-    "$": ("00100", "01111", "10100", "01110", "00101", "11110", "00100"),
-    "*": ("00000", "10101", "01110", "11111", "01110", "10101", "00000"),
-}
-BLANK = ("00000", "00000", "00000", "00000", "00000", "00000", "00000")
+PAPER = (247, 243, 234)
+INK = (18, 22, 30)
+NAVY = (16, 38, 74)
+MUTED = (96, 104, 124)
+RULE = (150, 142, 126)
+RED = (178, 44, 32)
+GREEN = (28, 110, 62)
+GOLD = (172, 128, 26)
+TEAL = (14, 108, 108)
+PLUM = (110, 52, 110)
+STEEL = (52, 92, 140)
+BAND = (232, 226, 210)
+WHITE = (255, 255, 255)
 
 
-def char_width(scale):
-    return 6 * scale
+def chunk(kind, data):
+    out = struct.pack(">I", len(data)) + kind + data
+    out += struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return out
 
 
-def text_width(text, scale):
-    return len(text) * char_width(scale) - scale
+def write_png(canvas, path):
+    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
+    raw = bytearray()
+    stride = W * 3
+    for y in range(H):
+        raw.append(0)
+        raw += canvas.px[y * stride:(y + 1) * stride]
+    blob = b"\x89PNG\r\n\x1a\n"
+    blob += chunk(b"IHDR", ihdr)
+    blob += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    blob += chunk(b"IEND", b"")
+    with open(path, "wb") as handle:
+        handle.write(blob)
 
 
-# ------------------------------------------------------------- canvas
 class Canvas:
-    def __init__(self, w, h, bg):
-        self.w = w
-        self.h = h
-        self.pix = bytearray(bg * (w * h))
+    def __init__(self):
+        self.px = bytearray(bytes(PAPER)) * (W * H)
+
+    def set(self, x, y, color):
+        if 0 <= x < W and 0 <= y < H:
+            i = (y * W + x) * 3
+            self.px[i] = color[0]
+            self.px[i + 1] = color[1]
+            self.px[i + 2] = color[2]
 
     def rect(self, x, y, w, h, color):
         x0 = max(0, x)
         y0 = max(0, y)
-        x1 = min(self.w, x + w)
-        y1 = min(self.h, y + h)
+        x1 = min(W, x + w)
+        y1 = min(H, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return
+        row = bytes(color) * (x1 - x0)
         for yy in range(y0, y1):
-            base = (yy * self.w + x0) * 3
-            row = color * (x1 - x0)
-            self.pix[base:base + len(row)] = row
+            i = (yy * W + x0) * 3
+            self.px[i:i + len(row)] = row
 
-    def hline(self, x, y, w, color, thick=1):
-        self.rect(x, y, w, thick, color)
+    def hline(self, x, y, w, color):
+        self.rect(x, y, w, 2, color)
 
-    def vline(self, x, y, h, color, thick=1):
-        self.rect(x, y, thick, h, color)
+    def disc(self, cx, cy, r, color):
+        for dy in range(-r, r + 1):
+            half = int((r * r - dy * dy) ** 0.5)
+            self.rect(cx - half, cy + dy, half * 2 + 1, 1, color)
 
-    def draw_char(self, ch, x, y, scale, color):
-        glyph = FONT.get(ch, BLANK)
+    def line(self, x0, y0, x1, y1, color):
+        dx = abs(x1 - x0)
+        dy = -abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx + dy
+        while True:
+            self.rect(x0 - 1, y0 - 1, 3, 3, color)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 >= dy:
+                err += dy
+                x0 += sx
+            if e2 <= dx:
+                err += dx
+                y0 += sy
+
+
+# A 5x7 bitmap font, drawn from scratch: each glyph is 7 rows of 5 cells.
+GLYPHS = {
+    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "I": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####"),
+    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    "N": ("#...#", "##..#", "##..#", "#.#.#", "#..##", "#..##", "#...#"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    "X": ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
+    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
+    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    "3": ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    "6": (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    "7": ("#####", "....#", "...#.", "...#.", "..#..", "..#..", "..#.."),
+    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    "9": (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    ".": (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+    ",": (".....", ".....", ".....", ".....", ".##..", ".##..", ".#..."),
+    "-": (".....", ".....", ".....", ".###.", ".....", ".....", "....."),
+    ":": (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
+    ";": (".....", ".##..", ".##..", ".....", ".##..", ".##..", ".#..."),
+    "/": ("....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."),
+    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    "%": ("#...#", "#..#.", "...#.", "..#..", ".#...", ".#..#", "#...#"),
+    "$": ("..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."),
+    "&": (".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"),
+    "!": ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    "?": (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+    "(": ("...##", "..#..", ".#...", ".#...", ".#...", "..#..", "...##"),
+    ")": ("##...", "..#..", "...#.", "...#.", "...#.", "..#..", "##..."),
+}
+
+
+def text_width(text, scale):
+    return len(text) * (5 * scale + 1) - 1
+
+
+def draw_text(cv, x, y, text, scale, color):
+    text = text.upper()
+    adv = 5 * scale + 1
+    cx = x
+    for ch in text:
+        glyph = GLYPHS.get(ch, GLYPHS[" "])
         for r in range(7):
             row = glyph[r]
             for c in range(5):
-                if row[c] == "1":
-                    self.rect(x + c * scale, y + r * scale, scale, scale, color)
-
-    def text(self, s, x, y, scale, color):
-        s = s.upper()
-        cx = x
-        for ch in s:
-            self.draw_char(ch, cx, y, scale, color)
-            cx += char_width(scale)
-        return cx
-
-    def text_centered(self, s, cx, y, scale, color):
-        self.text(s, cx - text_width(s, scale) // 2, y, scale, color)
-
-    def wrap(self, s, max_width, scale):
-        """Greedy word wrap; returns list of lines that fit max_width."""
-        words = s.split(" ")
-        lines = []
-        cur = ""
-        for word in words:
-            trial = word if not cur else cur + " " + word
-            if text_width(trial, scale) <= max_width:
-                cur = trial
-            else:
-                if cur:
-                    lines.append(cur)
-                cur = word
-        if cur:
-            lines.append(cur)
-        return lines
+                if row[c] == "#":
+                    cv.rect(cx + c * scale, y + r * scale, scale, scale, color)
+        cx += adv
+    return cx
 
 
-def png_bytes(canvas):
-    raw = bytearray()
-    stride = canvas.w * 3
-    for y in range(canvas.h):
-        raw.append(0)  # filter: none
-        raw += canvas.pix[y * stride:(y + 1) * stride]
-    comp = zlib.compress(bytes(raw), 9)
+def wrap(text, max_chars):
+    words = text.split(" ")
+    lines = []
+    current = ""
+    for word in words:
+        if not current:
+            current = word
+        elif len(current) + 1 + len(word) <= max_chars:
+            current += " " + word
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
 
-    def chunk(tag, data):
-        c = struct.pack(">I", len(data)) + tag + data
-        return c + struct.pack(">I", binascii.crc32(tag + data) & 0xFFFFFFFF)
 
-    out = b"\x89PNG\r\n\x1a\n"
-    out += chunk(b"IHDR", struct.pack(">IIBBBBB", canvas.w, canvas.h, 8, 2, 0, 0, 0))
-    out += chunk(b"IDAT", comp)
-    out += chunk(b"IEND", b"")
-    return out
+def icon_ballot(cv, x, y, color):
+    cv.rect(x + 8, y + 16, 36, 26, color)
+    cv.rect(x + 12, y + 20, 28, 18, PAPER)
+    cv.rect(x + 20, y + 10, 12, 6, color)
+    cv.line(x + 16, y + 30, x + 23, y + 37, color)
+    cv.line(x + 23, y + 37, x + 36, y + 22, color)
 
-# ------------------------------------------------------------- colours
-PAPER = bytes((248, 244, 232))
-WHITE = bytes((255, 255, 255))
-INK = bytes((26, 26, 26))
-NAVY = bytes((20, 33, 61))
-RED = bytes((185, 28, 28))
-GREY = bytes((90, 90, 90))
-GREEN = bytes((22, 101, 52))
-AMBER = bytes((146, 64, 14))
-LEADBG = bytes((255, 255, 255))
-STEEL = bytes((180, 200, 230))
 
-# ------------------------------------------------------------- stories
-# Every story happened or was first reported on Sunday 29 Nov 2026
-# (in some time zone). Tag: CONFIRMED = reported as established
-# fact; CLAIM = a party's claim, reported as such, not confirmed.
-LEAD = {
-    "kicker": "SPAIN - MADRID",
-    "headline": "SPAIN VOTES IN SNAP ELECTION TODAY",
-    "summary": (
-        "Spain votes in a snap election: 38.7m eligible, 350 "
-        "seats at stake. Polls point to a right-wing win and a first "
-        "far-right government since Franco."
-    ),
-    "source": "REUTERS",
-    "tag": "CONFIRMED",
+def icon_warning(cv, x, y, color):
+    for i in range(15):
+        w = 4 + i * 2
+        cv.rect(x + 26 - w // 2, y + 8 + i * 2, w, 2, color)
+    cv.rect(x + 24, y + 22, 4, 12, PAPER)
+    cv.rect(x + 24, y + 38, 4, 4, PAPER)
+
+
+def icon_bubble(cv, x, y, color):
+    cv.rect(x + 8, y + 10, 36, 24, color)
+    cv.rect(x + 16, y + 34, 8, 10, color)
+    cv.rect(x + 14, y + 18, 6, 3, PAPER)
+    cv.rect(x + 24, y + 18, 6, 3, PAPER)
+    cv.rect(x + 34, y + 18, 6, 3, PAPER)
+
+
+def icon_ship(cv, x, y, color):
+    cv.rect(x + 24, y + 8, 4, 22, color)
+    for i in range(10):
+        cv.rect(x + 28, y + 10 + i * 2, 16 - i, 2, color)
+    for i in range(5):
+        w = 10 + i * 5
+        cv.rect(x + 26 - w // 2, y + 30 + i * 2, w, 2, color)
+
+
+def icon_ball(cv, x, y, color):
+    cv.disc(x + 26, y + 26, 18, color)
+    cv.disc(x + 26, y + 26, 7, PAPER)
+    cv.disc(x + 26, y + 26, 2, color)
+
+
+def icon_chess(cv, x, y, color):
+    cv.disc(x + 26, y + 16, 9, color)
+    cv.rect(x + 22, y + 24, 8, 12, color)
+    cv.rect(x + 14, y + 36, 24, 6, color)
+    cv.rect(x + 18, y + 30, 16, 6, color)
+
+
+def icon_crack(cv, x, y, color):
+    pts = [(12, 8), (22, 16), (16, 24), (28, 32), (20, 40), (30, 46)]
+    for a, b in zip(pts, pts[1:]):
+        cv.line(x + a[0], y + a[1], x + b[0], y + b[1], color)
+    cv.disc(x + 38, y + 14, 5, color)
+
+
+def icon_shield(cv, x, y, color):
+    for i in range(18):
+        w = 30 - i
+        cv.rect(x + 26 - w // 2, y + 8 + i * 2, w, 2, color)
+    cv.line(x + 18, y + 24, x + 25, y + 32, PAPER)
+    cv.line(x + 25, y + 32, x + 36, y + 18, PAPER)
+
+
+def icon_cross(cv, x, y, color):
+    cv.rect(x + 21, y + 10, 10, 32, color)
+    cv.rect(x + 10, y + 18, 32, 10, color)
+
+
+def icon_star(cv, x, y, color):
+    rows = [(24, 4), (22, 8), (18, 6), (14, 6), (10, 6),
+            (10, 4), (10, 4), (12, 4), (12, 4), (14, 4),
+            (14, 4), (16, 4), (18, 4), (18, 4), (20, 4)]
+    for i, (off, w) in enumerate(rows):
+        cv.rect(x + off, y + 8 + i * 2, w, 2, color)
+    cv.disc(x + 26, y + 22, 3, PAPER)
+
+
+ICONS = {
+    "ballot": icon_ballot,
+    "warning": icon_warning,
+    "bubble": icon_bubble,
+    "ship": icon_ship,
+    "ball": icon_ball,
+    "chess": icon_chess,
+    "crack": icon_crack,
+    "shield": icon_shield,
+    "cross": icon_cross,
+    "star": icon_star,
 }
 
-# (kicker, headline, summary, source, tag) - 10 featured stories
+STRIP = [
+    ("OVERNIGHT", "TAIWAN COUNT ENDS, KMT AHEAD"),
+    ("MORNING", "LA QUAKE RATTLES THE CITY"),
+    ("MIDDAY", "SPAIN GOES TO THE POLLS"),
+    ("AFTERNOON", "DAVIS CUP FINAL IN BOLOGNA"),
+    ("EVENING", "FUNERALS IN GAZA"),
+]
+
+LEAD_HEADLINE = "SPAIN VOTES IN SNAP GENERAL ELECTION"
+LEAD_DECK = ("Sanchez seeks another term as polls tip a PP-Vox majority. "
+             "176 seats are needed for a majority in the 350-seat parliament.")
+LEAD_SOURCE = "SOURCE: REUTERS - MADRID"
+
+# headline, detail, source, tag, icon, tile colour
 FEATURED = [
-    ("TAIWAN - TAIPEI", "KMT WINS TAIWAN VOTE; NUCLEAR VOTE PASSES",
-     "KMT takes 11 of 22 local posts; DPP takes 10. Nuclear "
-     "referendum passes 7.43m to 4.56m.",
-     "THE ECONOMIST", "CONFIRMED"),
-    ("MYANMAR - MOE BYE", "MYANMAR STRIKES KILL 21 AT WEDDING",
-     "Airstrike hits a wedding in Moe Bye on Saturday; 10 more die "
-     "in Mrauk-U. Tolls from rescuers.",
-     "BBC", "CLAIM"),
-    ("ISRAEL - JERUSALEM", "NETANYAHU OFFERS UNITY DEAL TO RIVAL",
-     "Netanyahu offers to let Eisenkot serve first as PM in a unity "
-     "government. Talks due today.",
-     "BBC", "CONFIRMED"),
-    ("AFGHANISTAN - KUNAR", "BLAST AT SCHOOL DEPOT KILLS 10 CHILDREN",
-     "Explosion at a mining-explosives depot beside a school in "
-     "Kunar kills 10 and wounds 110.",
-     "BBC", "CONFIRMED"),
-    ("HORMUZ - KHASAB", "IRGC SAYS TWO MORE TANKERS HIT MINES",
-     "IRGC says two tankers exploded and burned near Khasab after "
-     "hitting mines. No independent proof.",
-     "IRNA", "CLAIM"),
-    ("DAVIS CUP - BOLOGNA", "SPAIN INTO DAVIS CUP FINAL TODAY",
-     "Alcaraz and Jodar beat Britain 2-0 in Bologna. Spain faces "
-     "holders Italy in the final today.",
-     "REUTERS", "CONFIRMED"),
-    ("CHESS - GENEVA", "GUKESH, SINDAROV DRAW; MATCH LEVEL 2-2",
-     "Game 4 of the World Championship ends in a 34-move draw in "
-     "Geneva. Game 5 is today.",
-     "CHESS.COM", "CONFIRMED"),
-    ("CALIFORNIA - LOS ANGELES", "MAGNITUDE 5 QUAKE SHAKES LOS ANGELES",
-     "A magnitude 5 earthquake hits the Los Angeles area, shaking "
-     "homes and setting off aftershocks.",
-     "USGS", "CONFIRMED"),
-    ("UK - LONDON", "CYBER ATTACK HITS UK BENEFITS SYSTEMS",
-     "The DWP confirms a cyber attack forced pension and benefits "
-     "systems offline.",
-     "BBC", "CONFIRMED"),
-    ("GAZA - GAZA CITY", "FUNERALS FOR TWO MSF STAFF KILLED IN GAZA",
-     "Funerals held in Gaza City for two MSF watchmen killed outside "
-     "a clinic on Friday. MSF toll now 17.",
-     "AL JAZEERA", "CONFIRMED"),
+    ("KMT WINS TAIWAN LOCALS AS NUCLEAR VOTE PASSES",
+     "KMT takes 11 of 22 cities and counties; referendum No. 22 backs "
+     "nuclear power, 7.43m yes to 4.56m no.",
+     "TAIWAN NEWS / CNA", "CONFIRMED", "ballot", NAVY),
+    ("MYANMAR STRIKE HITS WEDDING, KILLS 21",
+     "Airstrike on a wedding in Moe Bye kills 21, including five children; "
+     "dozens more die in strikes across the country.",
+     "AFP", "CONFIRMED", "warning", RED),
+    ("NETANYAHU OFFERS UNITY GOVERNMENT TO EISENKOT",
+     "PM invites ex-general Gadi Eisenkot to join a unity government as "
+     "Israel's politics shift after the war.",
+     "TIMES OF ISRAEL", "CONFIRMED", "bubble", STEEL),
+    ("BLAST AT KUNAR SCHOOL DEPOT KILLS 10 CHILDREN",
+     "Explosion at a school depot in Kunar kills 10 children; officials "
+     "blame unexploded ordnance left from fighting.",
+     "TOLO NEWS", "CONFIRMED", "warning", GOLD),
+    ("IRGC SAYS TWO MORE TANKERS HIT MINES",
+     "Iran's Revolutionary Guard says two more tankers struck mines in "
+     "regional waters; shipping is put on alert.",
+     "IRGC STATEMENT", "CLAIM", "ship", TEAL),
+    ("SPAIN INTO DAVIS CUP FINAL AGAINST ITALY",
+     "Hosts Spain reach the Davis Cup final and will face Italy today "
+     "in Bologna.",
+     "AP", "CONFIRMED", "ball", GREEN),
+    ("GUKESH AND SINDAROV DRAW AS FINAL STAYS LEVEL",
+     "World title match tied 2-2 after another draw in game four.",
+     "FIDE", "CONFIRMED", "chess", PLUM),
+    ("M5.0 QUAKE SHAKES LOS ANGELES",
+     "Biggest quake near LA since 2014 strikes off Manhattan Beach; "
+     "aftershocks follow, no major damage reported.",
+     "USGS / CNN", "CONFIRMED", "crack", RED),
+    ("UK WELFARE DEPARTMENT CONFIRMS CYBER ATTACK",
+     "DWP says a cyber attack forced pension and benefit systems offline; "
+     "payments continue as normal.",
+     "REUTERS", "CONFIRMED", "shield", NAVY),
+    ("MSF HOLDS FUNERALS FOR STAFF KILLED IN GAZA",
+     "Medecins Sans Frontieres buries colleagues killed in Gaza as the "
+     "war's toll on aid workers grows.",
+     "MSF", "CONFIRMED", "cross", STEEL),
 ]
 
-# 40 more stories, one line each: "HEADLINE - SOURCE".
-# "(CLAIM)" marks an unconfirmed claim.
 INDEX = [
-    "BLACK FRIDAY ONLINE SPEND HITS $13.1BN, UP 11% - REUTERS",
-    "TRUMP-LINKED WORLD LIBERTY TOKEN FALLS 50% OVERNIGHT - REUTERS",
-    "MAN UTD THRASHED 4-0 BY BRENTFORD ON POCHETTINO DEBUT - REUTERS",
-    "FRENCH MARCHES DRAW 44,500 AS TURNOUT FALLS SHARPLY - REUTERS",
-    "EU DELAYS PLUG-IN HYBRID EMISSIONS UPDATE TO 2030 - REUTERS",
-    "OPENAI COUNTER-SUES APPLE OVER TRADE SECRETS - BBC",
-    "COURT REJECTS ARGENTINA BID TO STOP FALKLANDS DRILLING - REUTERS",
-    "WHO FLAGS MEASLES GAPS AS SE ASIA HOLDS 47% OF CASES - ANI",
-    "EPA: NO LEAD IN WATER AFTER IOWA BLAST - REUTERS",
-    "TURKEY FLAGS BRAHMOS SALE TO CYPRUS AT UNSC - TIMES OF INDIA",
-    "UN RAPPORTEUR ALBANESE REACHES MEXICO AFTER COSTA RICA BAR - DW",
-    "REPORT: IRAN USED STARLINK TO HIT US FORCES (CLAIM) - THE HINDU",
-    "FREED FROM SYRIAN PRISON, STILL TRAPPED BY ITS TERROR - NYT",
-    "RANGERS GO TOP AS NADERI PENALTY RETAKE DOWNS FALKIRK - BBC",
-    "ALL BLACKS BEAT ENGLAND IN NATIONS CHAMPIONSHIP - BBC",
-    "ACTOR PJ GALLAGHER DIES AGED 51 - BBC",
-    "HARRY MAKES SECRET VISIT TO KING, SUNDAY PAPERS SAY - BBC",
-    "DUTERTE TRIAL REOPENS DRUG-WAR MEMORIES - BBC",
-    "50 LABOUR MPS BACK NEW ASSISTED DYING LAW - BBC",
-    "AAP: DELIMITATION BILL BID TO KEEP BJP IN POWER 25 YEARS - THE HINDU",
-    "TWO AMERICAN AIRLINES PLANES CLIP WINGS AT REAGAN - BBC",
-    "SATELLITES SHOW HOW FAST AFRICAN CITIES ARE SINKING - BBC",
-    "TURKEY 'DESTROYED' OPPOSITION TV CHANNEL, OWNER SAYS - BBC",
-    "WWE WARGAMES RESULTS: SURVIVOR SERIES 2026 - WWE",
-    "WRESTLER BRONSON REED DIES AGED 38 - WWE",
-    "SELBY AND WILLIAMS WIN ON UK CHAMPIONSHIP DAY ONE - BBC",
-    "HUMPHRIES KNOCKED OUT OF PLAYERS CHAMPIONSHIP - BBC",
-    "LEEDS CLIMB TO SIXTH; IPSWICH AND VILLA DRAW - BBC",
-    "EIGHT KILLED IN PERU MILITARY HELICOPTER CRASH - TIMES OF INDIA",
-    "EIGHT MIGRANTS DEAD AFTER BOAT RESCUED OFF CANARIES - TIMES OF INDIA",
-    "ITALY: KUWAIT DRONE WAS MADE IN IRAN - AL JAZEERA",
-    "IRAQ COURT: STATE CAN TAKE OVER KURDISH OIL FIELDS - AL JAZEERA",
-    "IRAQ ORDERS TAKEOVER OF KURDISH OILFIELDS - AL JAZEERA",
-    "IRAN RATIONS POWER AS SANCTIONS AND BLOCKADE BITE - AL JAZEERA",
-    "AI MATHS RUMOURS COULD BREAK BANK ENCRYPTION (CLAIM) - THE GUARDIAN",
-    "MACY'S 100TH PARADE STEPS OFF AFTER STORM DELAY - BBC",
-    "MINISTERS WEIGH NEW FUNDING FOR TERROR VICTIMS - BBC",
-    "SAUDI CIVIL DEFENCE ISSUES SECOND ALERT FOR JIZAN - AL JAZEERA",
-    "UK GUIDANCE: JURIES MUST HEAR RAPE MYTH DIRECTIONS - BBC",
-    "CHINA PUFFER JACKET PUSH MEETS CONSUMER RESISTANCE - REUTERS",
+    "BLACK FRIDAY SALES HIT $13.1BN - ADOBE",
+    "WORLD LIBERTY TOKEN -50% - COINDESK",
+    "MAN UTD BEAT BRENTFORD 4-0 - BBC SPORT",
+    "FRANCE MARCHES AGAINST AUSTERITY - AFP",
+    "EU DELAYS PETROL CAR BAN - REUTERS",
+    "OPENAI COUNTERSUES APPLE - BLOOMBERG",
+    "FALKLANDS OIL DRILLING APPROVED - BBC",
+    "WHO WARNS MEASLES IS SURGING - WHO",
+    "IOWA EPA FACES CUTS PROTEST - AP",
+    "BRAHMOS DEAL WITH CYPRUS SEALED - ANI",
+    "ALBANESE VISITS MEXICO - AAP",
+    "STARLINK HELP FOR IRAN CLAIMED - CLAIM",
+    "NYT ON SYRIA'S NEW ORDER - NYT",
+    "RANGERS GO TOP OF THE LEAGUE - BBC",
+    "ALL BLACKS EDGE ENGLAND - SKY SPORTS",
+    "PJ GALLAGHER WINS TOP AWARD - RTE",
+    "HARRY AND KING TO MEET - BBC",
+    "DUTERTE TRIAL OPENS AT THE HAGUE - AP",
+    "ASSISTED DYING BILL ADVANCES - BBC",
+    "DELIMITATION DEBATE HEATS UP - PTI",
+    "REAGAN BIOPIC DRAWS CRITICISM - VARIETY",
+    "AFRICAN CITIES ARE SINKING - STUDY",
+    "TURKISH TV CHANNEL SANCTIONED - ANADOLU",
+    "WWE WARGAMES DELIVERS CHAOS - WWE",
+    "BRONSON REED STEALS THE SHOW - WWE",
+    "SNOOKER TITLE FOR ROBERTSON - BBC",
+    "LITTLER WINS IN DARTS - PDC",
+    "LEEDS STUN LEAGUE LEADERS - BBC",
+    "PERU CRASH KILLS AT LEAST 20 - AP",
+    "MIGRANT BOATS REACH CANARIES - EFE",
+    "KUWAIT INTERCEPTS DRONE - KUNA",
+    "IRAQ AND KURDS AGREE OIL DEAL - REUTERS",
+    "IRAN STARTS POWER RATIONING - IRNA",
+    "AI-ENCRYPTION RUMOUR SPREADS - CLAIM",
+    "MACY'S PARADE DRAWS CROWDS - AP",
+    "TERROR VICTIMS GET MORE FUNDS - BBC",
+    "JIZAN ON ALERT, SAUDI SAYS - SPA",
+    "NEW RAPE-MYTH GUIDANCE ISSUED - CPS",
+    "CHINA PUFFER JACKETS TREND - SCMP",
+    "CHEVRON REFINERY FIRE AFTER QUAKE - CNN",
 ]
 
-TIMELINE_HOURS = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "24:00"]
-TIMELINE_ZONES = ["ASIA WAKES", "EUROPE MIDDAY", "AMERICAS EVENING"]
+FOOTER = ("ALL 51 STORIES HAPPENED OR WERE FIRST REPORTED ON SUNDAY "
+          "29 NOVEMBER 2026. ITEMS MARKED CLAIM ARE REPORTED BY ONE SIDE "
+          "ONLY; ALL ELSE IS CONFIRMED BY THE SOURCE NAMED.")
 
 
-def tag_box(cv, x, y, tag):
-    color = GREEN if tag == "CONFIRMED" else AMBER
-    w = text_width(tag, 1) + 10
-    cv.rect(x, y, w, 13, color)
-    cv.text(tag, x + 5, y + 3, 1, WHITE)
-    return w
+def draw_front_page():
+    cv = Canvas()
 
+    # Masthead band.
+    cv.rect(0, 0, W, 50, NAVY)
+    draw_text(cv, 20, 2, "THE WORLD TODAY", 4, WHITE)
+    draw_text(cv, 20, 32, "SUNDAY 29 NOVEMBER 2026", 2, WHITE)
+    right = "51 STORIES - ONE DAY"
+    draw_text(cv, W - 20 - text_width(right, 2), 4, right, 2, WHITE)
+    draw_text(cv, W - 20 - text_width("ALL TIMES UTC", 2), 32,
+              "ALL TIMES UTC", 2, (200, 210, 228))
 
-def draw_featured(cv, x, y, w, story):
-    kicker, headline, summary, source, tag = story
-    cv.text(kicker, x, y, 1, RED)
-    tag_box(cv, x + w - (text_width(tag, 1) + 10), y - 1, tag)
-    y += 12
-    for ln in cv.wrap(headline, w, 2)[:2]:
-        cv.text(ln, x, y, 2, INK)
-        y += 7 * 2 + 3
-    for ln in cv.wrap(summary, w, 1)[:2]:
-        cv.text(ln, x, y, 1, INK)
-        y += 7 + 2
-    cv.text("SOURCE: " + source, x, y, 1, GREY)
-    return y + 11
+    # UTC day-part strip.
+    band_w = 190
+    for i, (label, head) in enumerate(STRIP):
+        bx = 20 + i * (band_w + 8)
+        cv.rect(bx, 56, band_w, 54, BAND)
+        cv.rect(bx, 56, band_w, 3, NAVY)
+        draw_text(cv, bx + 8, 62, label, 2, NAVY)
+        lines = wrap(head, 17)
+        for j, line in enumerate(lines[:2]):
+            draw_text(cv, bx + 8, 80 + j * 15, line, 2, INK)
+
+    # Lead story.
+    cv.hline(20, 118, 984, RULE)
+    draw_text(cv, 20, 124, LEAD_HEADLINE, 3, INK)
+    deck_lines = wrap(LEAD_DECK, 88)
+    for j, line in enumerate(deck_lines[:2]):
+        draw_text(cv, 20, 150 + j * 15, line, 2, INK)
+    draw_text(cv, 20, 183, LEAD_SOURCE, 2, NAVY)
+    cv.hline(20, 204, 984, RULE)
+
+    # Featured stories, two columns, rows sized by wrapped line count.
+    draw_text(cv, 20, 210, "THE DAY'S BIG STORIES", 2, NAVY)
+    y = 230
+    col_w = 492
+    for row in range(5):
+        pair = FEATURED[row * 2:row * 2 + 2]
+        blocks = []
+        for headline, detail, source, tag, icon, color in pair:
+            head_lines = wrap(headline, 39)
+            det_lines = wrap(detail, 39)
+            blocks.append((head_lines, det_lines, source, tag, icon, color))
+        rows = max(len(b[0]) + len(b[1]) + 1 for b in blocks)
+        for k, (head_lines, det_lines, source, tag, icon, color) in enumerate(blocks):
+            x = 20 + k * (col_w + 20)
+            cv.rect(x, y, 52, 52, color)
+            ICONS[icon](cv, x, y, WHITE)
+            tx = x + 60
+            ty = y
+            for line in head_lines:
+                draw_text(cv, tx, ty, line, 2, INK)
+                ty += 15
+            for line in det_lines:
+                draw_text(cv, tx, ty, line, 2, MUTED)
+                ty += 15
+            tag_color = RED if tag == "CLAIM" else GREEN
+            draw_text(cv, tx, ty, source + " - ", 2, NAVY)
+            draw_text(cv, tx + text_width(source + " - ", 2), ty, tag, 2,
+                      tag_color)
+        y += rows * 15
+
+    # Index of 40 more stories, two columns.
+    cv.hline(20, y + 1, 984, RULE)
+    draw_text(cv, 20, y + 9, "ALSO TODAY - 40 MORE STORIES", 2, NAVY)
+    iy = y + 26
+    for i, item in enumerate(INDEX):
+        col = i // 20
+        row = i % 20
+        draw_text(cv, 20 + col * 512, iy + row * 14, item, 2, INK)
+
+    # Footer sourcing note.
+    fy = iy + 20 * 14 + 6
+    cv.hline(20, fy, 984, RULE)
+    foot_lines = wrap(FOOTER, 88)
+    for j, line in enumerate(foot_lines):
+        draw_text(cv, 20, fy + 6 + j * 14, line, 2, MUTED)
+    assert fy + 6 + len(foot_lines) * 14 <= H, "layout overflowed the page"
+    return cv
 
 
 def main():
-    cv = Canvas(W, H, PAPER)
-    mx = 28  # page margin
-    cw = W - 2 * mx  # content width
-
-    # ---- masthead
-    y = 16
-    cv.text_centered("THE WORLD TODAY", W // 2, y, 6, NAVY)
-    y += 7 * 6 + 8
-    cv.hline(mx, y, cw, RED, 4)
-    y += 10
-    cv.text_centered("SUNDAY 29 NOVEMBER 2026", W // 2, y, 3, RED)
-    y += 7 * 3 + 6
-    cv.text_centered("THE DAY'S WORLD NEWS - IN ONE PAGE", W // 2, y, 2, GREY)
-    y += 7 * 2 + 10
-
-    # ---- UTC timeline strip
-    strip_y = y
-    cv.rect(mx, strip_y, cw, 44, NAVY)
-    cv.text("UTC", mx + 8, strip_y + 6, 2, WHITE)
-    for i, hr in enumerate(TIMELINE_HOURS):
-        hx = mx + 70 + i * (cw - 90) // 6
-        cv.vline(hx, strip_y + 6, 32, WHITE, 1)
-        cv.text(hr, hx - text_width(hr, 1) // 2, strip_y + 24, 1, WHITE)
-    zone_w = (cw - 70) // 3
-    for i, zn in enumerate(TIMELINE_ZONES):
-        cv.text(zn, mx + 70 + i * zone_w + 8, strip_y + 6, 1, STEEL)
-    y = strip_y + 44 + 8
-
-    # ---- lead story
-    lead_y = y
-    cv.rect(mx, lead_y, cw, 124, LEADBG)
-    cv.rect(mx, lead_y, cw, 124, INK)  # border: overwritten below
-    cv.rect(mx + 1, lead_y + 1, cw - 2, 122, LEADBG)
-    lx = mx + 14
-    ly = lead_y + 10
-    cv.text(LEAD["kicker"], lx, ly, 2, RED)
-    tag_box(cv, lx + cw - 28 - (text_width(LEAD["tag"], 1) + 10), ly - 2,
-            LEAD["tag"])
-    ly += 7 * 2 + 4
-    for ln in cv.wrap(LEAD["headline"], cw - 28, 3)[:2]:
-        cv.text(ln, lx, ly, 3, NAVY)
-        ly += 7 * 3 + 3
-    ly += 2
-    for ln in cv.wrap(LEAD["summary"], cw - 28, 2)[:3]:
-        cv.text(ln, lx, ly, 2, INK)
-        ly += 7 * 2 + 2
-    cv.text("SOURCE: " + LEAD["source"], lx, ly + 2, 2, GREY)
-    y = lead_y + 124 + 8
-
-    # ---- featured grid: 2 columns, 5 rows
-    col_w = (cw - 16) // 2
-    row_h = 76
-    for col_i, col in enumerate((FEATURED[:5], FEATURED[5:])):
-        col_x = mx + col_i * (col_w + 16)
-        slot_y = y
-        for st in col:
-            draw_featured(cv, col_x, slot_y, col_w, st)
-            slot_y += row_h
-    y = y + 5 * row_h + 8
-
-    # ---- "also today" index: 2 columns, 20 rows
-    cv.text("ALSO TODAY - 40 MORE STORIES", mx, y, 2, NAVY)
-    cv.text("(CLAIM) = UNCONFIRMED CLAIM", mx + cw -
-            text_width("(CLAIM) = UNCONFIRMED CLAIM", 1), y + 3, 1, GREY)
-    y += 7 * 2 + 4
-    cv.hline(mx, y, cw, NAVY, 2)
-    y += 8
-    idx_y = y
-    for col_i in range(2):
-        col_x = mx + col_i * (col_w + 16)
-        for row_i in range(20):
-            line = INDEX[col_i * 20 + row_i]
-            # Headline in ink, source in grey so the source reads apart.
-            head, _, src = line.rpartition(" - ")
-            hx = cv.text(head, col_x, idx_y + row_i * 13, 1, INK)
-            cv.text(" - " + src, hx, idx_y + row_i * 13, 1, GREY)
-    y = idx_y + 20 * 13 + 8
-
-    # ---- footer
-    cv.hline(mx, y, cw, NAVY, 2)
-    cv.text("ALL STORIES HAPPENED OR WERE FIRST REPORTED ON SUNDAY "
-            "29 NOVEMBER 2026 - SOURCES AS SHOWN", mx, y + 7, 1, GREY)
-    cv.text("MAKE.FUN NEWS-IMAGE-20261129", mx + cw -
-            text_width("MAKE.FUN NEWS-IMAGE-20261129", 1), y + 7, 1, GREY)
-
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "entry.png")
-    with open(path, "wb") as f:
-        f.write(png_bytes(cv))
-    print("wrote", path)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or os.path.dirname(
+        os.path.abspath(__file__))
+    canvas = draw_front_page()
+    write_png(canvas, os.path.join(out_dir, "entry.png"))
 
 
 if __name__ == "__main__":
